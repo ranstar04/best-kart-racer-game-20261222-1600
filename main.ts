@@ -9,7 +9,7 @@
 //
 // Local check:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -28,6 +28,36 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
+// Fail before copying anything when the entry is malformed, with the exact
+// file at fault: a missing index page or an oversized screenshot would
+// otherwise surface only as a grader refusal with no local trace. The
+// sorted manifest also makes two local runs comparable at a glance.
+function validateEntry(): string[] {
+  const problems: string[] = [];
+  if (!existsSync(join(here, 'game', 'index.html'))) {
+    problems.push('game/index.html is missing');
+  }
+  const shotsDir = join(here, 'screenshots');
+  const shots = existsSync(shotsDir)
+    ? readdirSync(shotsDir).filter((name) => !name.startsWith('.')).sort()
+    : [];
+  if (shots.length < 3 || shots.length > caps.screenshots.max) {
+    problems.push(`screenshots/ holds ${shots.length} files, expected 3 or ${caps.screenshots.max}`);
+  }
+  for (const name of shots) {
+    const size = statSync(join(shotsDir, name)).size;
+    if (!/\.(png|jpe?g)$/i.test(name)) problems.push(`screenshots/${name} is not a PNG or JPEG`);
+    if (size > caps.screenshots.max_bytes) {
+      problems.push(`screenshots/${name} is ${size} bytes, over the ${caps.screenshots.max_bytes} cap`);
+    }
+  }
+  if (problems.length > 0) {
+    for (const problem of problems) console.error('main.ts:', problem);
+    process.exit(1);
+  }
+  return shots;
+}
+
 function copyEntry(): void {
   mkdirSync(out, { recursive: true });
   cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
@@ -37,10 +67,12 @@ function copyEntry(): void {
   }
 }
 
+const screenshotManifest = validateEntry();
 copyEntry();
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
   console.log('Ember Cove Karts: game, screenshots and dossier.json written to', out);
+  console.log('screenshots:', screenshotManifest.join(', '));
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // The grader keeps a run's output, so this local message is where a
